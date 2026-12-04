@@ -1,5 +1,7 @@
 import uuid
+from hashlib import sha256
 from pathlib import Path
+from threading import Lock
 
 from sqlalchemy import select
 
@@ -12,10 +14,9 @@ from backend.ingestion.embedder import embed_texts
 from backend.ingestion.loader import (
     SUPPORTED_EXTENSIONS,
     DocumentLoadError,
-    compute_file_hash,
     load_document,
 )
-from backend.retrieval.indexes import index_manager
+from backend.retrieval.indexes import IndexUnavailableError, index_manager
 
 
 class DuplicateDocumentError(Exception):
@@ -26,6 +27,16 @@ class DocumentNotFoundError(Exception):
     pass
 
 
+_writes = Lock()
+
+
+def _reject_duplicate(content_hash: str) -> None:
+    with get_session() as session:
+        existing = session.scalar(select(Document).where(Document.content_hash == content_hash))
+        if existing:
+            raise DuplicateDocumentError(f"'{existing.filename}' has already been uploaded.")
+
+
 def upload_document(filename: str, content: bytes) -> Document:
     safe_name = Path(filename).name  # strips any folder parts (path-traversal protection)
     extension = Path(safe_name).suffix.lower()
@@ -34,28 +45,28 @@ def upload_document(filename: str, content: bytes) -> Document:
         raise DocumentLoadError(f"Unsupported file type '{extension}'. Supported: {supported}")
 
     settings.ensure_dirs()
-    temp_path = settings.documents_dir / f"_upload_{uuid.uuid4().hex}{extension}"
-    temp_path.write_bytes(content)
+    content_hash = sha256(content).hexdigest()
+    _reject_duplicate(content_hash)
+    file_id = uuid.uuid4().hex
+    temp_path = settings.documents_dir / f"_upload_{file_id}{extension}"
 
     # 1. Do all expensive/risky work BEFORE touching the database
     try:
-        content_hash = compute_file_hash(temp_path)
-        with get_session() as session:
-            existing = session.scalar(select(Document).where(Document.content_hash == content_hash))
-            if existing:
-                raise DuplicateDocumentError(f"'{existing.filename}' has already been uploaded.")
-
+        temp_path.write_bytes(content)
         chunks = chunk_pages(clean_pages(load_document(temp_path)))
         if not chunks:
             raise DocumentLoadError("No usable text found after cleaning.")
         vectors = embed_texts([c.text for c in chunks])
-    except Exception:
+        with _writes:
+            _reject_duplicate(content_hash)
+            final_path = settings.documents_dir / f"{file_id}{extension}"
+            temp_path.replace(final_path)
+            return _commit_upload(safe_name, content_hash, final_path, chunks, vectors)
+    finally:
         temp_path.unlink(missing_ok=True)
-        raise
 
-    final_path = settings.documents_dir / f"{content_hash[:12]}_{safe_name}"
-    temp_path.replace(final_path)
 
+def _commit_upload(safe_name, content_hash, final_path, chunks, vectors) -> Document:
     # 2. Commit to SQLite (source of truth); chunk IDs are assigned here
     try:
         with get_session() as session:
@@ -79,13 +90,14 @@ def upload_document(filename: str, content: bytes) -> Document:
     # 3. Update the indexes; if that fails, undo the SQLite write
     try:
         index_manager.add_chunks(chunk_ids, vectors)
-    except Exception:
+    except Exception as exc:
         with get_session() as session:
             stored = session.get(Document, doc.id)
             if stored:
                 session.delete(stored)
         final_path.unlink(missing_ok=True)
-        raise  # startup consistency check repairs any half-updated index
+        index_manager.recover()
+        raise IndexUnavailableError("Upload was rolled back because indexing failed.") from exc
 
     return doc
 
@@ -96,13 +108,19 @@ def list_documents() -> list[Document]:
 
 
 def delete_document(doc_id: int) -> None:
-    with get_session() as session:
-        doc = session.get(Document, doc_id)
-        if doc is None:
-            raise DocumentNotFoundError(f"Document {doc_id} not found.")
-        chunk_ids = list(session.scalars(select(Chunk.id).where(Chunk.document_id == doc_id)))
-        stored_path = Path(doc.stored_path)
-        session.delete(doc)  # cascades to its chunks
+    with _writes:
+        with get_session() as session:
+            doc = session.get(Document, doc_id)
+            if doc is None:
+                raise DocumentNotFoundError(f"Document {doc_id} not found.")
+            chunk_ids = list(session.scalars(select(Chunk.id).where(Chunk.document_id == doc_id)))
+            stored_path = Path(doc.stored_path)
+            session.delete(doc)  # cascades to its chunks
 
-    index_manager.remove_chunks(chunk_ids)
-    stored_path.unlink(missing_ok=True)
+        try:
+            index_manager.remove_chunks(chunk_ids)
+        except Exception as exc:
+            if not index_manager.recover():
+                raise IndexUnavailableError("Document deleted, but search indexes need recovery.") from exc
+        finally:
+            stored_path.unlink(missing_ok=True)

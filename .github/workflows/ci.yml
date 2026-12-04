@@ -1,0 +1,29 @@
+name: CI
+on:
+  push:
+    branches: [portfolio-upgrade]
+  pull_request:
+    branches: [main]
+jobs:
+  agentic-rag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v4
+      - name: Install deps
+        run: uv sync --locked
+      - name: Run tests
+        env:
+          LANGSMITH_TRACING: "false"
+          HF_HUB_OFFLINE: "1"
+        run: uv run python -m pytest -q --tb=short tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build frontend
+        run: |
+          npm ci --no-audit --no-fund --prefix frontend
+          npm run build --prefix frontend

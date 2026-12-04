@@ -74,6 +74,8 @@ def route_after_validation(state: RAGState) -> str:
     """
     if state.get("context_ok"):
         return "generate"
+    if index_manager.is_empty:
+        return "no_context"
     if state.get("retry_count", 0) < 3:
         return "rewrite_query"
     return "no_context"

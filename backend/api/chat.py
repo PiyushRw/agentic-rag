@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException
 from langsmith import traceable
 
 from backend.graph.builder import rag_graph
+from backend.retrieval.indexes import IndexUnavailableError
 from backend.schemas.api import ChatRequest, ChatResponse
 
 logger = logging.getLogger(__name__)
@@ -20,9 +21,11 @@ def run_chat(question: str) -> dict:
 def chat(request: ChatRequest):
     try:
         return run_chat(request.question)
+    except IndexUnavailableError as exc:
+        raise HTTPException(503, detail=str(exc)) from exc
     except Exception:
         logger.exception("Chat failed")
         raise HTTPException(
             status_code=503,
-            detail="The answer could not be generated. Is the LLM service (Ollama or xAI) running?",    
+            detail="Could not generate an answer. Check the configured LLM and backend logs.",
         )

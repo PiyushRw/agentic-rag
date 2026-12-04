@@ -1,4 +1,5 @@
 from langgraph.graph import END, START, StateGraph
+from time import perf_counter
 
 from backend.graph.nodes import (
     generate,
@@ -12,15 +13,24 @@ from backend.graph.nodes import (
 from backend.graph.state import RAGState
 
 
+def timed(node):
+    def run(state: RAGState) -> dict:
+        start = perf_counter()
+        update = node(state)
+        return {**update, "duration_ms": round((perf_counter() - start) * 1000, 2)}
+
+    return run
+
+
 def build_graph():
     graph = StateGraph(RAGState)
 
-    graph.add_node("understand_query", understand_query)
-    graph.add_node("retrieve", retrieve)
-    graph.add_node("validate_context", validate_context)
-    graph.add_node("rewrite_query", rewrite_query)   # ← NEW
-    graph.add_node("generate", generate)
-    graph.add_node("no_context", no_context)
+    graph.add_node("understand_query", timed(understand_query))
+    graph.add_node("retrieve", timed(retrieve))
+    graph.add_node("validate_context", timed(validate_context))
+    graph.add_node("rewrite_query", timed(rewrite_query))
+    graph.add_node("generate", timed(generate))
+    graph.add_node("no_context", timed(no_context))
 
     # Happy path + retry loop
     graph.add_edge(START, "understand_query")

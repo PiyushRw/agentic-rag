@@ -2,6 +2,7 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from backend.config.settings import settings
 from backend.ingestion.loader import DocumentLoadError
+from backend.retrieval.indexes import IndexUnavailableError
 from backend.schemas.api import DocumentListResponse, DocumentOut
 from backend.services.document_service import (
     DocumentNotFoundError,
@@ -18,10 +19,11 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 # thread instead of blocking the event loop.
 @router.post("/upload", response_model=DocumentOut, status_code=201)
 def upload(file: UploadFile = File(...)):
-    content = file.file.read()
+    max_bytes = settings.max_upload_mb * 1024 * 1024
+    content = file.file.read(max_bytes + 1)
     if not content:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-    if len(content) > settings.max_upload_mb * 1024 * 1024:
+    if len(content) > max_bytes:
         raise HTTPException(status_code=413, detail=f"File exceeds {settings.max_upload_mb} MB.")
     try:
         return upload_document(file.filename or "unnamed", content)
@@ -29,6 +31,8 @@ def upload(file: UploadFile = File(...)):
         raise HTTPException(status_code=409, detail=str(exc))
     except DocumentLoadError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    except IndexUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.get("", response_model=DocumentListResponse)
@@ -42,4 +46,6 @@ def remove(doc_id: int):
         delete_document(doc_id)
     except DocumentNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except IndexUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"deleted": doc_id}

@@ -31,7 +31,7 @@ app = FastAPI(title="Agentic RAG API", lifespan=lifespan)
 # Allow the Reflex frontend (port 3000) to call the API
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://0.0.0.0:3000"],
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -44,4 +44,4 @@ app.include_router(chat_stream_router)
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok"}

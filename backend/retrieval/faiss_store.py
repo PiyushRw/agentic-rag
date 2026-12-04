@@ -13,6 +13,7 @@ class FaissStore:
 
     def load(self) -> bool:
         if not self.path.exists():
+            self.index = None
             return False
         self.index = faiss.read_index(str(self.path))
         return True
@@ -21,7 +22,12 @@ class FaissStore:
         if self.index is None:
             self.path.unlink(missing_ok=True)
             return
-        faiss.write_index(self.index, str(self.path))
+        staging = self.path.with_suffix(".tmp")
+        try:
+            faiss.write_index(self.index, str(staging))
+            staging.replace(self.path)
+        finally:
+            staging.unlink(missing_ok=True)
 
     def reset(self) -> None:
         self.index = None

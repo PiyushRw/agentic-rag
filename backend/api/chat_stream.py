@@ -3,9 +3,8 @@ Streaming chat endpoint – emits one Server-Sent Event per LangGraph node so
 the frontend can show a live pipeline trace panel.
 
 Event schema (JSON):
-  { "type": "node_start",    "node": "<name>",  "ts": <epoch_ms> }
   { "type": "node_done",     "node": "<name>",  "ts": <epoch_ms>,
-    "duration_ms": <int>,    "data": { ... node-specific payload ... } }
+    "duration_ms": <number>, "data": { ... node-specific payload ... } }
   { "type": "final",         "answer": "...",   "sources": [...] }
   { "type": "error",         "message": "..." }
 """
@@ -19,6 +18,7 @@ from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
 from backend.graph.builder import rag_graph
+from backend.retrieval.indexes import IndexUnavailableError
 from backend.schemas.api import ChatRequest
 
 logger = logging.getLogger(__name__)
@@ -78,31 +78,15 @@ async def _stream_pipeline(question: str) -> AsyncGenerator[str, None]:
     def _sse(data: dict) -> str:
         return f"data: {json.dumps(data)}\n\n"
 
-    start_times: dict[str, float] = {}
     final_state: dict = {}
 
     try:
-        # stream_mode="updates" yields {node_name: state_update} dicts (one per step)
-        for chunk in rag_graph.stream(
+        async for chunk in rag_graph.astream(
             {"question": question},
             stream_mode="updates",
         ):
             for node_name, state_update in chunk.items():
-                # ── node_start ──────────────────────────────────────────────
-                start_times[node_name] = time.monotonic()
                 meta = NODE_META.get(node_name, {"label": node_name, "icon": "⚙️"})
-                yield _sse(
-                    {
-                        "type": "node_start",
-                        "node": node_name,
-                        "label": meta["label"],
-                        "icon": meta["icon"],
-                        "ts": int(time.time() * 1000),
-                    }
-                )
-
-                # ── node_done ───────────────────────────────────────────────
-                duration_ms = int((time.monotonic() - start_times[node_name]) * 1000)
                 payload = _node_payload(node_name, state_update)
                 yield _sse(
                     {
@@ -111,14 +95,11 @@ async def _stream_pipeline(question: str) -> AsyncGenerator[str, None]:
                         "label": meta["label"],
                         "icon": meta["icon"],
                         "ts": int(time.time() * 1000),
-                        "duration_ms": duration_ms,
+                        "duration_ms": state_update["duration_ms"],
                         "data": payload,
                     }
                 )
-
-                # Accumulate state so we can emit the final event
                 final_state.update(state_update)
-
 
         # ── final answer ─────────────────────────────────────────────────
         yield _sse(
@@ -129,9 +110,11 @@ async def _stream_pipeline(question: str) -> AsyncGenerator[str, None]:
             }
         )
 
-    except Exception as exc:
-        logger.exception("Stream pipeline failed")
+    except IndexUnavailableError as exc:
         yield _sse({"type": "error", "message": str(exc)})
+    except Exception:
+        logger.exception("Stream pipeline failed")
+        yield _sse({"type": "error", "message": "Could not generate an answer. Check the configured LLM and backend logs."})
 
 
 @router.post("/chat/stream")

@@ -8,7 +8,7 @@ services:
     container_name: rag-backend
     restart: unless-stopped
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     env_file:
       - .env
     environment:
@@ -32,8 +32,8 @@ services:
     container_name: rag-frontend
     restart: unless-stopped
     ports:
-      - "3000:3000"   # Next.js UI
-      - "8000:8000"   # Reflex state WebSocket (must NOT be the backend port 8001)
+      - "127.0.0.1:3000:3000"   # Reflex UI
+      - "127.0.0.1:8000:8000"   # Reflex state WebSocket
     environment:
       RAG_API_URL: http://backend:8001
     depends_on:
@@ -48,7 +48,7 @@ services:
     profiles:
       - ollama   # only starts when: docker compose --profile ollama up
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama-models:/root/.ollama
     # To pull a model: docker exec rag-ollama ollama pull llama3.2

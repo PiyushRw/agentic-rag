@@ -5,4 +5,5 @@ config = rx.Config(
     
     backend_port=8000,
     frontend_port=3000,
+    backend_host="127.0.0.1",
 )
