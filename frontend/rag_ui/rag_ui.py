@@ -501,13 +501,13 @@ def index() -> rx.Component:
                     border="1px solid var(--gray-4)",
                     background="var(--gray-1)",
                     flex="1",
-                    min_width="300px",
+                    min_width="min(300px, 100%)",
                 ),
 
                 # Pipeline trace column
                 rx.box(
                     pipeline_panel(),
-                    width="400px",
+                    width="min(400px, 100%)",
                     flex_shrink="0",
                 ),
 

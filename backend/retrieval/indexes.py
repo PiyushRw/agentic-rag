@@ -14,11 +14,20 @@ from backend.retrieval.faiss_store import FaissStore
 logger = logging.getLogger(__name__)
 
 
+class IndexUnavailableError(RuntimeError):
+    pass
+
+
 class IndexManager:
     def __init__(self) -> None:
         self.faiss = FaissStore(settings.indexes_dir / "faiss.index")
-        self.bm25 = BM25Store(settings.indexes_dir / "bm25.pkl")
+        self.bm25 = BM25Store(settings.indexes_dir / "bm25.json")
         self._lock = threading.RLock()
+        self._ready = True
+
+    def _require_ready(self) -> None:
+        if not self._ready:
+            raise IndexUnavailableError("Search indexes are unavailable. Restart the backend to retry recovery.")
 
     # ---- SQLite (source of truth) ----
     @staticmethod
@@ -31,10 +40,16 @@ class IndexManager:
     def startup(self) -> str:
         """Load persisted indexes; if they disagree with SQLite, rebuild them from SQLite."""
         with self._lock:
-            self.faiss.load()
-            self.bm25.load()
             db_ids = {chunk_id for chunk_id, _ in self._db_chunks()}
-            if self.faiss.ids() == db_ids and set(self.bm25.ids) == db_ids:
+            try:
+                loaded = self.faiss.load() == self.bm25.load()
+                consistent = (loaded and self.faiss.ids() == set(self.bm25.ids) == db_ids
+                              and self.faiss.count == len(self.bm25.ids) == len(db_ids))
+            except (OSError, RuntimeError, ValueError, AttributeError, TypeError, KeyError):
+                logger.warning("Could not load persisted indexes; rebuilding from SQLite.")
+                consistent = False
+            if consistent:
+                self._ready = True
                 return "loaded"
             logger.warning("Indexes out of sync with SQLite; rebuilding.")
             self.rebuild_from_db()
@@ -42,6 +57,7 @@ class IndexManager:
 
     def rebuild_from_db(self) -> None:
         with self._lock:
+            self._ready = False
             rows = self._db_chunks()
             self.faiss.reset()
             if rows:
@@ -49,33 +65,52 @@ class IndexManager:
                 self.faiss.add([chunk_id for chunk_id, _ in rows], vectors)
                 self.faiss.save()
             self.bm25.rebuild(rows)
+            self._ready = True
+
+    def recover(self) -> bool:
+        try:
+            self.rebuild_from_db()
+            return True
+        except Exception:
+            logger.exception("Index recovery failed; search is unavailable until recovery succeeds.")
+            return False
 
     # ---- changes ----
     def add_chunks(self, ids: list[int], vectors: np.ndarray) -> None:
         """Call AFTER the chunks are committed to SQLite."""
         with self._lock:
+            self._require_ready()
+            self._ready = False
             self.faiss.add(ids, vectors)
             self.faiss.save()
             self.bm25.rebuild(self._db_chunks())
+            self._ready = True
 
     def remove_chunks(self, ids: list[int]) -> None:
         """Call AFTER the chunks are deleted from SQLite."""
         with self._lock:
+            self._require_ready()
+            self._ready = False
             self.faiss.remove(ids)
             self.faiss.save()
             self.bm25.rebuild(self._db_chunks())
+            self._ready = True
 
     # ---- queries ----
     @property
     def is_empty(self) -> bool:
-        return self.faiss.count == 0
+        with self._lock:
+            self._require_ready()
+            return self.faiss.count == 0
 
     def semantic_search(self, query_vector: np.ndarray, k: int) -> list[tuple[int, float]]:
         with self._lock:
+            self._require_ready()
             return self.faiss.search(query_vector, k)
 
     def keyword_search(self, query: str, k: int) -> list[tuple[int, float]]:
         with self._lock:
+            self._require_ready()
             return self.bm25.search(query, k)
 
 

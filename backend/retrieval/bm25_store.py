@@ -1,4 +1,4 @@
-import pickle
+import json
 import re
 from pathlib import Path
 
@@ -20,7 +20,7 @@ class BM25Store:
         self.bm25: BM25Okapi | None = None
 
     def _build(self) -> None:
-        self.bm25 = BM25Okapi(self.tokens) if self.tokens else None
+        self.bm25 = BM25Okapi(self.tokens) if any(self.tokens) else None
 
     def rebuild(self, chunks: list[tuple[int, str]]) -> None:
         self.ids = [chunk_id for chunk_id, _ in chunks]
@@ -32,15 +32,24 @@ class BM25Store:
         if not self.ids:
             self.path.unlink(missing_ok=True)
             return
-        with self.path.open("wb") as f:
-            pickle.dump({"ids": self.ids, "tokens": self.tokens}, f)
+        staging = self.path.with_suffix(".tmp")
+        try:
+            staging.write_text(json.dumps({"ids": self.ids, "tokens": self.tokens}), encoding="utf-8")
+            staging.replace(self.path)
+        finally:
+            staging.unlink(missing_ok=True)
 
     def load(self) -> bool:
         if not self.path.exists():
+            self.ids, self.tokens, self.bm25 = [], [], None
             return False
-        with self.path.open("rb") as f:  # only ever our own file
-            data = pickle.load(f)
-        self.ids, self.tokens = data["ids"], data["tokens"]
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        ids, tokens = data["ids"], data["tokens"]
+        if not (isinstance(ids, list) and all(type(i) is int for i in ids)
+                and isinstance(tokens, list) and len(ids) == len(tokens)
+                and all(isinstance(row, list) and all(isinstance(t, str) for t in row) for row in tokens)):
+            raise ValueError("Invalid BM25 index format")
+        self.ids, self.tokens = ids, tokens
         self._build()
         return True
 

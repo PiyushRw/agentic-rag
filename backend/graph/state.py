@@ -11,4 +11,5 @@ class RAGState(TypedDict, total=False):
     retry_count: int           # how many rewrite+retrieve cycles have run (max 3)
     rewritten_question: str    # LLM-rewritten query for the current retry
     answer: str
+    duration_ms: float
     sources: list[dict]
